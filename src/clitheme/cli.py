@@ -64,7 +64,9 @@ def apply_theme(file_contents: Optional[List[str]], filenames: List[str], overla
             if overlay:
                 print(f.reof("overlay-notice", "The definition files will be appended on top of the existing theme data."))
             inpstr=f.reof("confirm-prompt", "Do you want to continue? [y/n]")
-            inp=input(inpstr+" ").strip().lower()
+            try: inp=input(inpstr+" ").strip().lower()
+            except EOFError: # No more input (e.g. standard input is closed); don't continue
+                print(); return 1
             if not (inp=="y" or inp=="yes"):
                 return 1
     if overlay and no_confirm: print(f.reof("overlay-msg", "Overlay specified"))
@@ -177,7 +179,9 @@ def remove_theme(no_confirm=False) -> int:
         # Display names of currently applied themes
         show_info(name=True)
         inpstr=f.reof("confirm-prompt", "Do you want to remove the theme(s)? [y/n]")
-        proceed=input(inpstr+" ").strip().lower() in ('y', 'yes')
+        try: proceed=input(inpstr+" ").strip().lower() in ('y', 'yes')
+        except EOFError: # No more input (e.g. standard input is closed); don't continue
+            print(); proceed=False
     if proceed:
         try:
             shutil.rmtree(_globalvar.clitheme_root_data_path)
@@ -425,7 +429,7 @@ def _get_file_contents(file_paths: List[str]) -> List[str]:
         try:
             print(line_prefix+fi.feof("reading-file","> Reading file {filename}...", filename=f"({i+1}/{len(file_paths)})"), end='', flush=True)
             # Skip stdin input if had error
-            if os.stat(path).st_ino==os.stat(sys.stdin.fileno()).st_ino and has_error:
+            if has_error and os.path.samestat(os.stat(path), os.stat(sys.stdin.fileno())):
                 continue
             is_stdin=_globalvar.handle_stdin_prompt(path)
             content_list.append(_globalvar.read_file(path))

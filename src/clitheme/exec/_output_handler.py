@@ -160,9 +160,14 @@ def handler_main(command: List[str], debug_mode: List[str]=[], subst: bool=True)
                         def subst_sequences(match_obj: re.Match) -> bytes:
                             # Ignore char=0 and keystroke release
                             if int(match_obj.group('char'))!=0 and int(match_obj.group('pressed'))!=0:
-                                return chr(int(match_obj.group('char'))).encode('utf-8')
+                                # The char is a UTF-16 code unit: characters outside of the BMP (e.g. emoji)
+                                # are sent as two surrogates, which can't be encoded separately
+                                return chr(int(match_obj.group('char'))).encode('utf-8', 'surrogatepass')
                             else: return b''
                         target_input=re.sub(windows_input_expr, subst_sequences, data)
+                        # Combine the surrogate pairs into characters
+                        try: target_input=target_input.decode('utf-8', 'surrogatepass').encode('utf-16', 'surrogatepass').decode('utf-16').encode('utf-8')
+                        except UnicodeError: pass
                         # if input from last iteration did not end with newlines, append new content
                         if last_input_content!=None: last_input_content+=target_input
                         else: last_input_content=target_input

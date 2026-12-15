@@ -12,7 +12,6 @@ import io
 import pty
 import tty
 import termios
-import stat
 import fcntl
 import signal
 import select
@@ -49,28 +48,31 @@ class PosixHandler(BaseHandler):
         env['PAGER']="cat"
 
         # Open terminal descriptors
-        # Detect if stdout/stderr is piped (e.g. clitheme-exec curl --help|cat)
-        if stat.S_ISFIFO(os.stat(sys.stdout.fileno()).st_mode):
+        # Detect if stdout/stderr is piped or redirected (e.g. clitheme-exec curl --help|cat, clitheme-exec ls >file)
+        # (Not a terminal: use pipes, so that the output doesn't contain "\r\n" newlines added by the pty)
+        if not os.isatty(sys.stdout.fileno()):
             self.stdout_fd, self.stdout_child=os.pipe()
             self.output_is_pipe=True
         else: 
             self.stdout_fd, self.stdout_child=pty.openpty()
             self.output_is_pipe=False
-        if stat.S_ISFIFO(os.stat(sys.stderr.fileno()).st_mode):
+        if not os.isatty(sys.stderr.fileno()):
             self.stderr_fd, self.stderr_child=os.pipe()
         else:
             self.stderr_fd, self.stderr_child=pty.openpty()
-        # Detect if stdin is piped (e.g. cat file|clitheme-exec grep content)
+        # Detect if stdin is piped or redirected (e.g. cat file|clitheme-exec grep content, clitheme-exec grep content <file)
+        # (Not a terminal: forward it through a pipe; writing it into the pty would echo the content)
         stdin_fd=self.stdout_child
         pipe_thread=None
-        if stat.S_ISFIFO(os.stat(sys.stdin.fileno()).st_mode):
+        if not os.isatty(sys.stdin.fileno()):
             self.input_is_pipe=True
             r,w=os.pipe()
             def pipe_forward():
                 # Background thread to forward stdin to subprocess pipe
                 nonlocal r,w
                 while True:
-                    d=os.read(sys.stdin.fileno(), io.DEFAULT_BUFFER_SIZE)
+                    try: d=os.read(sys.stdin.fileno(), io.DEFAULT_BUFFER_SIZE)
+                    except OSError: d=b'' # e.g. stdin is not open
                     if d==b'': # stdin is closed
                         os.close(w)
                         # Duplicate stdout terminal onto stdin to read user input
@@ -238,7 +240,7 @@ class PosixHandler(BaseHandler):
         return self.process.poll()
     def reset_terminal(self):
         self._reset_term_attrs()
-        if not stat.S_ISFIFO(os.stat(sys.stdout.fileno()).st_mode):
+        if os.isatty(sys.stdout.fileno()):
             self.write_output(b"\x1b[0m\x1b[?1;1000;1001;1002;1003;1005;1006;1015;1016l\r\n\x1b[J") # reset color, mouse reporting, and clear the rest of the screen
     def handle_exit(self) -> int:
         self._reset_term_attrs()

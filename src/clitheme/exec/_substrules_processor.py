@@ -102,10 +102,16 @@ def match_content(content: bytes, command: Optional[str]=None, is_stderr: bool=F
             else: match_str=content_str
             assert len(match_str)==len(content_str), \
                 f"Length mismatch: {len(match_str)}!={len(content_str)}"
+            search_end=cur_start+length
+            if not rule.match_is_multiline:
+                # Exclude the newline character(s) at the end of the line, so that "$" matches before "\r\n"
+                # (e.g. output from a terminal) and patterns such as ".*" don't include "\r"
+                if content_str[search_end-2:search_end] in (b'\r\n', '\r\n'): search_end-=2
+                elif search_end>cur_start and content_str[search_end-1] in newline_chars: search_end-=1
             # Perform sub on each line
             obj_list: List[re.Match]=\
                 list(re.compile(match_pattern, flags=re.MULTILINE) \
-                    .finditer(match_str, cur_start, cur_start+length)) # type: ignore
+                    .finditer(match_str, cur_start, search_end)) # type: ignore
             for match in obj_list:
                 # region: Check endmatchhere
                 # Determine start range: seek backward before newline is reached

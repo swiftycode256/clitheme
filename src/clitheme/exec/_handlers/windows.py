@@ -9,9 +9,9 @@ import os
 import time
 import ctypes
 import io
-import stat
 import re
 import threading
+import subprocess
 from ctypes import wintypes
 from typing import Optional, Any, List, Tuple, Union
 from ... import _globalvar
@@ -21,31 +21,43 @@ from ._windows_headers import *
 # spell-checker:ignore HPCON STARTF STARTUPINFOEX
 
 def errmsg() -> str:
-    # Last error code
-    errcode=kernel32.GetLastError()
+    # Last error code (must be retrieved before calling other functions)
+    errcode=ctypes.get_last_error()
+    def format_message(language_id: int) -> Optional[str]:
+        buffer = ctypes.create_unicode_buffer(1024)
+        result = kernel32.FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            None, # lpSource: None for system error
+            errcode,
+            language_id, # dwLanguageId: 0 to use system language
+            buffer,
+            ctypes.sizeof(buffer) // ctypes.sizeof(wintypes.WCHAR),
+            None # Arguments: None for this one
+        )
+        return buffer.value if result!=0 else None
     # Determine Language ID to use
     for locale in _globalvar.get_locale():
         if locale in ('en-US', 'en_US', 'zh-CN', 'zh_CN'):
-            target_locale=kernel32.LocaleNameToLCID(locale, 0)
+            # LocaleNameToLCID only accepts names like "en-US"
+            target_locale=kernel32.LocaleNameToLCID(locale.replace('_', '-'), 0)
             break
     else: target_locale=kernel32.LocaleNameToLCID('en-US', 0)
     # Retrieve message
-    buffer = ctypes.create_unicode_buffer(1024)
-    result = kernel32.FormatMessageW(
-        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-        None, # lpSource: None for system error
-        errcode,
-        target_locale, # dwLanguageId: 0 to use system language
-        buffer,
-        ctypes.sizeof(buffer) // ctypes.sizeof(wintypes.WCHAR),
-        None # Arguments: None for this one
-    )
-    if result!=0: return buffer.value.replace("%1", "[command]")
+    message=format_message(target_locale) if target_locale!=0 else None
+    # Messages in the target language might not be installed on the system; use system language instead
+    if message==None: message=format_message(0)
+    if message!=None: return message.replace("%1", "[command]")
     else: return f"(Unknown error {errcode})"
 
 def w_assert(condition, msg: Optional[str]=None):
     if not condition:
         raise OSError(errmsg() if msg==None else msg)
+
+def _is_console(handle) -> bool:
+    # Console handles are the only handles that support GetConsoleMode
+    # (Pipes, files, and devices such as NUL are not consoles)
+    mode=wintypes.DWORD()
+    return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
 
 class WindowsHandler(BaseHandler):
     # Use a longer interval to capture a fuller block of output
@@ -83,41 +95,32 @@ class WindowsHandler(BaseHandler):
 
         self.stdin_fd=inputWriteSide
         self.stdout_fd=outputReadSide
-
-        try:
-            host_size=os.get_terminal_size()
-            term_size = COORD(host_size.columns, host_size.lines)
-        except OSError:
-            term_size = COORD(80,24)
-        ## Create pseudo console
-        self.console_handle = wintypes.HANDLE() # HPCON
-        w_assert(kernel32.CreatePseudoConsole(
-                term_size,
-                inputReadSide,
-                outputWriteSide,
-                PSEUDOCONSOLE_INHERIT_CURSOR, # Don't clear the screen
-                ctypes.byref(self.console_handle)
-        )==S_OK)
+        self.stdin_closed=False # stdin_fd must only be closed once
+        self._stdin_close_lock=threading.Lock()
+        # High surrogate of a UTF-16 surrogate pair that is split across console input reads
+        self._pending_surrogate=''
+        self.console_handle: Optional[wintypes.HANDLE]=None # HPCON; None when using regular pipes
+        self.last_terminal_size=None
 
         ## Set startup info
         si = STARTUPINFOEX()
         si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEX)
-        # Handle piped stdout/stdin
-        self.input_is_pipe=False
+        # Handle piped/redirected stdout/stdin (anything that is not a console, e.g. pipes and files)
+        stdin_handle, stdout_handle=self._get_std_handles()
+        self.input_is_pipe=not _is_console(stdin_handle)
+        use_pipes=self.input_is_pipe or not _is_console(stdout_handle)
         pipe_thread=None
-        if stat.S_ISFIFO(os.stat(sys.stdout.fileno()).st_mode) \
-        or stat.S_ISFIFO(os.stat(sys.stdin.fileno()).st_mode):
+        if use_pipes:
             # [Use regular pipe instead]
-            if stat.S_ISFIFO(os.stat(sys.stdin.fileno()).st_mode):
-                self.input_is_pipe=True
+            # (Don't create a pseudoconsole: it would read from the same input pipe as the process and write to its output pipe)
+            if self.input_is_pipe:
                 def pipe_forward():
                     # Forward stdin to subprocess pipe
-                    nonlocal inputWriteSide
                     while True:
                         data=self.read_stdin()
                         if data==b'': # pipe is closed
                             # Very important! Close the pipe when done
-                            w_assert(kernel32.CloseHandle(inputWriteSide))
+                            self._close_stdin_fd()
                             break
                         self._write_data(inputWriteSide, data)
                 pipe_thread=threading.Thread(target=pipe_forward, daemon=True)
@@ -128,6 +131,24 @@ class WindowsHandler(BaseHandler):
             self.init_out_seq_left=0
         else:
             # [Use pseudoconsole]
+            try:
+                host_size=os.get_terminal_size()
+                term_size = COORD(host_size.columns, host_size.lines)
+                self.last_terminal_size=(host_size.columns, host_size.lines)
+            except OSError:
+                term_size = COORD(80,24)
+            ## Create pseudo console
+            self.console_handle = wintypes.HANDLE() # HPCON
+            w_assert(kernel32.CreatePseudoConsole(
+                    term_size,
+                    inputReadSide,
+                    outputWriteSide,
+                    PSEUDOCONSOLE_INHERIT_CURSOR, # Don't clear the screen
+                    ctypes.byref(self.console_handle)
+            )==S_OK, "CreatePseudoConsole failed")
+            # The pseudoconsole has its own copies of these handles; close ours so that the process doesn't inherit them
+            kernel32.CloseHandle(inputReadSide)
+            kernel32.CloseHandle(outputWriteSide)
             # region: Initialize lpAttributeList
             # Determine the size required for the list
             bytesRequired = ctypes.c_size_t()
@@ -173,8 +194,8 @@ class WindowsHandler(BaseHandler):
         try:
             w_assert(kernel32.CreateProcessW(
                 None,  # lpApplicationName
-                ' '.join([f'"{part}"' if len(part.split())>1 else part \
-                        for part in command]),  # lpCommandLine
+                # Quote and escape arguments using the rules of the Microsoft C runtime
+                subprocess.list2cmdline(command),  # lpCommandLine
                 None,  # lpProcessAttributes
                 None,  # lpThreadAttributes
                 True, # bInheritHandles: VERY Important!
@@ -188,6 +209,11 @@ class WindowsHandler(BaseHandler):
             raise command_failed(str(exc)) from exc
         self.process_pid=int(pi.dwProcessId)
         self.process_handle=pi.hProcess
+        kernel32.CloseHandle(pi.hThread) # Not used
+        if use_pipes:
+            # Close the process's ends of the pipes; the process has its own copies
+            kernel32.CloseHandle(inputReadSide)
+            kernel32.CloseHandle(outputWriteSide)
         if pipe_thread!=None: pipe_thread.start()
         ## Set terminal attributes
         # Save initial attributes
@@ -211,48 +237,72 @@ class WindowsHandler(BaseHandler):
         bytes_read=wintypes.DWORD()
         try: 
             w_assert(kernel32.ReadFile(handle, ctypes.byref(buf), ctypes.sizeof(buf), ctypes.byref(bytes_read), None))
-            return buf.value[:bytes_read.value]
+            # Use buf.raw: buf.value stops at the first null character
+            return buf.raw[:bytes_read.value]
         except OSError: return b''
+    def _write_file(self, handle: wintypes.HANDLE, data: bytes):
+        bytes_written=wintypes.DWORD()
+        while len(data)>0:
+            buf=ctypes.create_string_buffer(data, len(data))
+            w_assert(kernel32.WriteFile(handle, ctypes.byref(buf), len(data), ctypes.byref(bytes_written), None))
+            if bytes_written.value==0: break
+            data=data[bytes_written.value:]
     def _write_data(self, handle: wintypes.HANDLE, data: Union[bytes, str]):
-        handle_type=kernel32.GetFileType(handle)
-        w_assert(handle_type!=FILE_TYPE_UNKNOWN)
         try:
-            if handle_type==FILE_TYPE_CHAR: # str
+            if _is_console(handle): # str
                 try:
                     if type(data)==bytes: data=data.decode('utf-8')
                     buf=ctypes.create_unicode_buffer(data) # type: ignore
                     w_assert(kernel32.WriteConsoleW(handle,
                             ctypes.byref(buf),
-                            ctypes.sizeof(buf) // ctypes.sizeof(wintypes.WCHAR),
+                            len(buf)-1, # Don't write the terminating null character
                             None, None))
                 except UnicodeDecodeError:
-                    buf=ctypes.create_string_buffer(data) # type: ignore
-                    w_assert(kernel32.WriteFile(handle, ctypes.byref(buf), len(data), None, None))
-            elif handle_type==FILE_TYPE_PIPE: # bytes
+                    self._write_file(handle, data) # type: ignore
+            else: # Pipes, files, and other devices: bytes
                 if type(data)==str: data=data.encode('utf-8')
-                buf=ctypes.create_string_buffer(data) # type: ignore
-                w_assert(kernel32.WriteFile(handle, ctypes.byref(buf), len(data), None, None))
-            else: raise AssertionError("Unsupported handle type")
+                self._write_file(handle, data) # type: ignore
+        except OSError: pass
+    def _close_stdin_fd(self):
+        # Closing an already-closed handle may close an unrelated handle that reused its value
+        with self._stdin_close_lock:
+            if not self.stdin_closed:
+                self.stdin_closed=True
+                kernel32.CloseHandle(self.stdin_fd)
+    def _update_window_size(self):
+        # Use the size of the console window (os.get_terminal_size), not the screen buffer size,
+        # which includes the scrollback (e.g. 9001 lines in a console window)
+        if self.console_handle==None: return
+        try:
+            size=os.get_terminal_size()
+            new_size=(size.columns, size.lines)
+            if new_size!=self.last_terminal_size:
+                self.last_terminal_size=new_size
+                w_assert(kernel32.ResizePseudoConsole(self.console_handle, COORD(*new_size))==S_OK, "ResizePseudoConsole failed")
         except OSError: pass
     def read_stdin(self) -> bytes:
         stdin_handle=self._get_std_handles()[0]
-        stdin_type=kernel32.GetFileType(stdin_handle)
-        w_assert(stdin_type!=FILE_TYPE_UNKNOWN)
-        if stdin_type==FILE_TYPE_CHAR:
+        if _is_console(stdin_handle):
             events_read = wintypes.DWORD()
             input_records = INPUT_RECORD_arr()
             arr_size=input_records._length_
             w_assert(kernel32.ReadConsoleInputW(stdin_handle, ctypes.byref(input_records), arr_size, ctypes.byref(events_read)))
-            total_data=b''
+            chars=self._pending_surrogate
             for x in range(events_read.value):
                 record=input_records[x]
                 if record.EventType==KEY_EVENT:
                     key_event=record.Event.KeyEvent
                     if key_event.bKeyDown:
-                        total_data+=key_event.uChar.UnicodeChar.encode('utf-8')*key_event.wRepeatCount
+                        chars+=key_event.uChar.UnicodeChar*key_event.wRepeatCount
                 elif record.EventType==WINDOW_BUFFER_SIZE_EVENT:
-                    coord=record.Event.WindowBufferSizeEvent.dwSize
-                    w_assert(kernel32.ResizePseudoConsole(self.console_handle, coord)==S_OK)
+                    self._update_window_size()
+            # Characters outside of the BMP (e.g. emoji) are received as two UTF-16 surrogates, which can't be encoded separately
+            # Keep an incomplete surrogate pair for the next read, and combine the pairs
+            if len(chars)>0 and '\ud800'<=chars[-1]<='\udbff':
+                self._pending_surrogate=chars[-1]
+                chars=chars[:-1]
+            else: self._pending_surrogate=''
+            total_data=chars.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace').encode('utf-8')
             if len(total_data)>0:
                 # Initial sequences must be the position response or \x1b[I
                 if re.fullmatch(rb"\x1b\[(\d+;\d+R|I)", total_data)==None:
@@ -263,9 +313,8 @@ class WindowsHandler(BaseHandler):
                     self.init_in_seq_left-=1
                     return b''
             return total_data
-        elif stdin_type==FILE_TYPE_PIPE:
+        else: # Pipes and files
             return self._read_data(stdin_handle)
-        else: raise ValueError("Standard input is not a pipe or console")
     def write_output(self, data: bytes, is_stderr: bool=False):
         if is_stderr: raise NotImplementedError
         self._write_data(self._get_std_handles()[1], data)
@@ -288,21 +337,21 @@ class WindowsHandler(BaseHandler):
     def get_readable_descriptors(self, timeout: float) -> set:
         # Possible values: ["stdin", "stdout", "stderr"]
         def read_available(handle: wintypes.HANDLE) -> bool:
-            handle_type=kernel32.GetFileType(handle)
-            w_assert(handle_type!=FILE_TYPE_UNKNOWN)
             try:
                 input_available=wintypes.DWORD()
-                if handle_type==FILE_TYPE_PIPE:
+                if _is_console(handle):
+                    w_assert(kernel32.GetNumberOfConsoleInputEvents(handle, ctypes.byref(input_available)))
+                elif kernel32.GetFileType(handle)==FILE_TYPE_PIPE:
                     w_assert(kernel32.PeekNamedPipe(
                         handle, None, 0, None,
                         ctypes.byref(input_available), # Get available bytes
                         None # lpBytesLeftThisMessage
                     ))
-                elif handle_type==FILE_TYPE_CHAR:
-                    w_assert(kernel32.GetNumberOfConsoleInputEvents(handle, ctypes.byref(input_available)))
-                else: raise AssertionError("Unknown handle type") 
+                else: return True # e.g. files are always readable
                 return input_available.value>0
             except OSError: return False
+        # Check for window size changes
+        self._update_window_size()
         avail_handles=set()
         init_time=time.perf_counter()
         counter=0
@@ -343,32 +392,35 @@ class WindowsHandler(BaseHandler):
         return None
     def get_proc_status(self) -> Optional[int]:
         # Returns None if running; returns exit code if finished
+        # Check whether the process has exited first: it might exit with code 259 (STILL_ACTIVE)
+        wait_result=kernel32.WaitForSingleObject(self.process_handle, 0)
+        w_assert(wait_result!=0xFFFFFFFF) # WAIT_FAILED
+        if wait_result!=WAIT_OBJECT_0: return None
         exit_code=wintypes.DWORD()
         w_assert(kernel32.GetExitCodeProcess(self.process_handle, ctypes.byref(exit_code)))
-        if exit_code.value == STILL_ACTIVE: return None
-        else: return exit_code.value
+        return exit_code.value
     def _reset_output(self):
         if self.ends_with_R: self.write_output(b'\n')
-        if not stat.S_ISFIFO(os.stat(sys.stdout.fileno()).st_mode):
+        if _is_console(self._get_std_handles()[1]):
             # Unset UTF-8 extended edit mode to prevent issues with some apps
             self.write_output(b'\x1b[?9001l') 
             # Reset color
             self.write_output(b'\x1b[0m')
     def reset_terminal(self):
         if self.prev_attrs!=None: self.set_host_term_attrs(self.prev_attrs) # restore previous attributes
-        if not stat.S_ISFIFO(os.stat(sys.stdout.fileno()).st_mode):
+        if _is_console(self._get_std_handles()[1]):
             self.write_output(b"\x1b[0m\x1b[?1;1000;1001;1002;1003;1005;1006;1015;1016l\r\n\x1b[J") # reset color, mouse reporting, and clear the rest of the screen
         self._reset_output()
     def handle_exit(self) -> int:
         self._reset_output()
-        # Abrorb any remaining standard input to avoid spurious characters
+        # Absorb any remaining standard input to avoid spurious characters
         if "stdin" in self.get_readable_descriptors(timeout=0.01):
             self.read_stdin()
         # Close handles when done
-        try: w_assert(kernel32.CloseHandle(self.stdin_fd))
-        except OSError: pass # Might have already closed in pipe_forward loop
+        self._close_stdin_fd() # Might have already closed in pipe_forward loop
         w_assert(kernel32.CloseHandle(self.stdout_fd))
-        w_assert(kernel32.ClosePseudoConsole(self.console_handle)==None)
+        if self.console_handle!=None:
+            kernel32.ClosePseudoConsole(self.console_handle)
         # Restore console mode
         if self.prev_attrs!=None:
             self.set_host_term_attrs(self.prev_attrs)

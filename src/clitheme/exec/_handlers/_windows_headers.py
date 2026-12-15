@@ -10,7 +10,9 @@ import io
 
 # spell-checker:ignoreRegExp [A-Z]+
 
-kernel32 = ctypes.windll.kernel32
+# use_last_error: ctypes.get_last_error() reliably returns the error code of the last call
+# (GetLastError() called separately may be overwritten by the Python runtime)
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 
 HRESULT = wintypes.LONG
 # Define PPROC_THREAD_ATTRIBUTE_LIST as a pointer to void (opaque type)
@@ -30,7 +32,8 @@ STILL_ACTIVE=259
 STD_INPUT_HANDLE=-10
 STD_OUTPUT_HANDLE=-11
 STD_ERROR_HANDLE=-12
-INVALID_HANDLE_VALUE=-1
+INVALID_HANDLE_VALUE=wintypes.HANDLE(-1).value # HANDLE return values are unsigned
+WAIT_OBJECT_0=0
 ENABLE_ECHO_INPUT=0x0004
 ENABLE_LINE_INPUT=0x0002
 ENABLE_PROCESSED_INPUT=0x0001
@@ -248,10 +251,16 @@ kernel32.WriteFile.argtypes = [
     wintypes.HANDLE, # hFile
     wintypes.LPVOID, # lpBuffer
     wintypes.DWORD, # nNumberOfBytesToWrite
-    ctypes.POINTER(wintypes.LPDWORD), # lpNumberOfBytesWritten
+    ctypes.POINTER(wintypes.DWORD), # lpNumberOfBytesWritten
     wintypes.LPVOID # lpOverlapped
 ]
 kernel32.WriteFile.restype=wintypes.BOOL
+
+kernel32.WaitForSingleObject.argtypes=[
+    wintypes.HANDLE, # hHandle
+    wintypes.DWORD, # dwMilliseconds
+]
+kernel32.WaitForSingleObject.restype=wintypes.DWORD
 
 kernel32.GetExitCodeProcess.argtypes=[
     wintypes.HANDLE, # hProcess

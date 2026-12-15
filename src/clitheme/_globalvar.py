@@ -230,7 +230,7 @@ def handle_stdin_prompt(path: str) -> bool:
     fi=frontend.FetchDescriptor(domain_name=fd_domain_name, app_name=fd_app_name, subsections="cli apply-theme")
     is_stdin=False
     try:
-        if os.stat(path).st_ino==os.stat(sys.stdin.fileno()).st_ino:
+        if os.path.samestat(os.stat(path), os.stat(sys.stdin.fileno())): # Compare device and inode
             is_stdin=True
             print("\n"+fi.reof("reading-stdin-note", "Reading from standard input"))
             if not stat.S_ISFIFO(os.stat(path).st_mode):
