@@ -67,6 +67,7 @@ def handle_manpage_section(self: _parser_handlers.GeneratorObject, end_phrase: s
                 filepath=[_globalvar.sanitize_str(p) for p in filepath]
 
             filecontent=get_file_content(filepath)
+            include_line_index=self.lineindex
             # expect "as" clause on next line
             if self.goto_next_line() and self.get_current_line().split()[0] in ("as:", "as"):
                 target_file=self.parse_content(' '.join(self.get_current_line().split()[1:]), pure_name=True).split()
@@ -75,8 +76,9 @@ def handle_manpage_section(self: _parser_handlers.GeneratorObject, end_phrase: s
                     target_file=[_globalvar.sanitize_str(p) for p in target_file]
                 self.write_manpage_file(target_file, filecontent, self.linenum())
             else:
-                self.handle_error(self.fd.feof("include-file-missing-phrase-err", "Line {num}: Missing \"as <filename>\" phrase on next line", num=str(self.linenum()-1)))
-                self.lineindex-=1
+                self.handle_error(self.fd.feof("include-file-missing-phrase-err", "Line {num}: Missing \"as <filename>\" phrase on next line", num=str(include_line_index+1)))
+                # Go back to the include_file line (also correct at end of file or after skipped empty/comment lines)
+                self.lineindex=include_line_index
         elif phrases[0]=="[include_file]":
             self.check_enough_args(phrases, 2)
             filepath=self.parse_content(' '.join(phrases[1:]), pure_name=True).split()
@@ -96,7 +98,7 @@ def handle_manpage_section(self: _parser_handlers.GeneratorObject, end_phrase: s
                 elif p[0]=="[/include_file]":
                     self.check_extra_args(p, 1)
                     break
-                else: self.handle_invalid_phrase(phrases[0])
+                else: self.handle_invalid_phrase(p[0])
         elif self.handle_setters(): pass
         elif phrases[0]==end_phrase:
             self.check_extra_args(phrases, 1)

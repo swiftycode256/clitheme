@@ -82,6 +82,12 @@ class PosixHandler(BaseHandler):
             pipe_thread=threading.Thread(target=pipe_forward, daemon=True)
             stdin_fd=r
         else: self.input_is_pipe=False
+        self.stdin_eof=False
+        if not self.input_is_pipe and self.output_is_pipe:
+            # The output pipe can't be used as the process's input (it is write-only);
+            # let the process read from stdin directly instead of forwarding it
+            stdin_fd=sys.stdin.fileno()
+            self.stdin_eof=True # Don't read/forward stdin
         # Initialize process
         def child_init():
             # Must start new session or some programs might not work properly
@@ -122,8 +128,12 @@ class PosixHandler(BaseHandler):
         signal.signal(signal.SIGWINCH, self.update_window_size)
         
     def read_stdin(self) -> bytes:
-        try: return os.read(sys.stdin.fileno(), io.DEFAULT_BUFFER_SIZE)
-        except: return b''
+        try: data=os.read(sys.stdin.fileno(), io.DEFAULT_BUFFER_SIZE)
+        except: data=b''
+        # End of file (e.g. stdin is /dev/null or a regular file): stop polling stdin,
+        # or select() will keep reporting it as readable and the process never finishes
+        if data==b'': self.stdin_eof=True
+        return data
     def write_output(self, data: bytes, is_stderr: bool=False):
         try: os.write(sys.stderr.fileno() if is_stderr else sys.stdout.fileno(),data)
         except: pass
@@ -135,7 +145,7 @@ class PosixHandler(BaseHandler):
         except: pass
     def get_readable_descriptors(self, timeout: float) -> set:
         # Possible values: ["stdin", "stdout", "stderr"]
-        fds=select.select([self.stdout_fd, self.stderr_fd]+([sys.stdin] if not self.input_is_pipe else []), [], [], timeout)[0]
+        fds=select.select([self.stdout_fd, self.stderr_fd]+([sys.stdin] if not self.input_is_pipe and not self.stdin_eof else []), [], [], timeout)[0]
         fd_names=set()
         for pair in [(sys.stdin, "stdin"), (self.stdout_fd, "stdout"), (self.stderr_fd, "stderr")]:
             if pair[0] in fds: fd_names.add(pair[1])

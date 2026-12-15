@@ -54,6 +54,8 @@ class GeneratorObject(_data_handlers.DataHandlers):
         # For in_domainapp and in_subsection in {entries}
         self.in_domainapp=""
         self.in_subsection=""
+        # Line numbers of the lines returned by the last handle_block_input_splitlines call
+        self.last_block_line_numbers: List[int]=[]
 
         self.custom_infofile_name=custom_infofile_name
         self.filename=filename
@@ -152,8 +154,11 @@ class GeneratorObject(_data_handlers.DataHandlers):
         options_data=self.parse_content(' '.join(options_data), pure_name=2).split()
         for x in range(len(options_data)):
             each_option=options_data[x]
-            option_name=re.sub(r"^(no)?(?P<name>.+?)(:.+)?$", r"\g<name>", each_option)
             option_name_preserve_no=re.sub(r"^(?P<name>.+?)(:.+)?$", r"\g<name>", each_option)
+            option_name=option_name_preserve_no
+            # Only strip the "no" prefix for on/off options (e.g. don't turn "normalcmdmatch" into "rmalcmdmatch")
+            if option_name.startswith("no") and option_name[2:] in self.bool_options:
+                option_name=option_name[2:]
             if option_name_preserve_no in self.value_options: # must not begin with "no"
                 # get value
                 results=re.search(r"^(?P<name>.+?):(?P<value>.+)$", each_option)
@@ -394,13 +399,16 @@ class GeneratorObject(_data_handlers.DataHandlers):
     def handle_block_input_splitlines(self, preserve_indents: bool, preserve_empty_lines: bool, end_phrase: str, disallow_other_options: bool=True, disable_char_subst: bool=False) -> List[str]:
         minspaces=math.inf
         blockinput_lines=[]
+        line_numbers: List[int]=[] # Line number of each item in blockinput_lines
         begin_line_number=self.linenum()+1
         while self.lineindex<len(self.lines_data)-1:
             self.lineindex+=1
             # read line
             line=self.get_current_line()
             if line.strip()=="": # empty line
-                if preserve_empty_lines: blockinput_lines.append('')
+                if preserve_empty_lines:
+                    blockinput_lines.append('')
+                    line_numbers.append(self.linenum())
                 continue
             if line.split()[0]==end_phrase: break
             # if preserve_indents, update minspaces
@@ -420,8 +428,11 @@ class GeneratorObject(_data_handlers.DataHandlers):
                 line=re.sub(r"^\\([\\]*)"+re.escape(end_phrase), r"\g<1>"+end_phrase, line.lstrip())
             # write to data
             blockinput_lines.append(line.rstrip())
+            line_numbers.append(self.linenum())
         else: # File terminated without reaching end phrase
             self.handle_syntax_error(self.fd.feof("unterminated-content-block-err", "Line {num}: Unterminated content block", num=begin_line_number-1))
+        # Record line numbers for callers that need to report errors on individual lines
+        self.last_block_line_numbers=line_numbers
         # Return empty string if there are no lines
         if len(blockinput_lines)==0: return []
 
@@ -449,7 +460,6 @@ class GeneratorObject(_data_handlers.DataHandlers):
                 merge_global_options=True,
                 allowed_options=allowed_options, ban_options=ban_options)
 
-        line_offset=0
         for x in range(len(blockinput_lines)):
             line=blockinput_lines[x]
             # Process lead indent options
@@ -462,16 +472,15 @@ class GeneratorObject(_data_handlers.DataHandlers):
             assert ws_match!=None
             leading_whitespace=ws_match.groupdict()['spc']
             line=leading_whitespace+ \
-                self.handle_linebounds(line.strip(), condition=opt("linebounds")==True, preserve_indents=preserve_indents, allow_options=False, debug_linenumber=begin_line_number+line_offset)[0]
+                self.handle_linebounds(line.strip(), condition=opt("linebounds")==True, preserve_indents=preserve_indents, allow_options=False, debug_linenumber=line_numbers[x])[0]
             # Process subst options
             line=self.handle_subst(line, 
                     subst_var=opt("substvar")==True, 
                     subst_esc=opt("substesc")==True and not disable_char_subst,
                     subst_chars=opt("substchar")==True and not disable_char_subst,
                     silence_warnings=(False, disable_char_subst, disable_char_subst),
-                    line_number_debug=str(begin_line_number+line_offset))
+                    line_number_debug=str(line_numbers[x]))
             blockinput_lines[x]=line
-            line_offset+=1
         return blockinput_lines
     def handle_block_input(self, preserve_indents: bool, preserve_empty_lines: bool, end_phrase: str, line_separator: str='\n', disallow_other_options: bool=True, disable_char_subst: bool=False) -> str:
         blockinput_lines=self.handle_block_input_splitlines(preserve_indents, preserve_empty_lines, end_phrase, disallow_other_options, disable_char_subst)

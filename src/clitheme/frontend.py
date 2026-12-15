@@ -131,6 +131,9 @@ def _generate_data(file_contents: List[str], path_name: str, overlay: bool) -> b
             shutil.move(return_val.dir_path, path_name)
     else:
         if _get_setting("debugmode"): print("[Debug] NOTE: Data path already exists, not generating data")
+        # Still update the info index as if the data was generated, so that later overlay operations stay consistent
+        if overlay==True and _alt_path_dirname!=None: _alt_info_index+=len(file_contents)
+        else: _alt_info_index=1+len(file_contents)
     return True
 def _get_dir_name(hash: bytes, index: int) -> str:
     h=hashlib.shake_256(hash)

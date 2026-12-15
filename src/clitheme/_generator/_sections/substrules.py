@@ -60,14 +60,12 @@ def handle_substrules_section(self: _parser_handlers.GeneratorObject, end_phrase
             reset_outline_foregroundonly()
             command_filter_is_regex=re.fullmatch(r"\[filter_(cmds|commands)_regex\]", phrases[0])!=None
 
-            prev_linenum=self.linenum()
             # read commands
             command_strings=self.handle_block_input_splitlines(preserve_indents=False, preserve_empty_lines=False, end_phrase=phrases[0].replace('[','[/'), disallow_other_options=False, disable_char_subst=True)
             # If regex, check if pattern is valid
             if command_filter_is_regex:
-                for cmd in command_strings:
-                    prev_linenum+=1
-                    check_pattern(cmd, prev_linenum)
+                for cmd, cmd_linenum in zip(command_strings, self.last_block_line_numbers):
+                    check_pattern(cmd, cmd_linenum)
 
             strictness=0
             # parse strictcmdmatch, exactcmdmatch, and other cmdmatch options here

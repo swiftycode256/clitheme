@@ -67,6 +67,9 @@ def handle_entry(obj, start_phrase: str, end_phrase: str, is_substrules: bool=Fa
             if got_options.get('subststderronly')==True:
                 substrules_stdout_stderr_option=2
             break
+    else:
+        # Unterminated block: use global options so processing can continue until the error is reported
+        got_options=self.parse_options([], merge_global_options=True)
     def opt(name: str) -> bool: 
         assert got_options!=None
         return got_options.get(name)==True

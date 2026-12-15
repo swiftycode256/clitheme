@@ -140,8 +140,8 @@ class TestErrors(unittest.TestCase):
             f"Error: Line {next(4)}: Domain and app names cannot start with '.'",
             f"Error: Line {next(2)}: Subsection names cannot contain '?'",
             f"Error: Line {next(2)}: Entry subsections/names cannot contain '*'",
-            f"Error: Line {next(7)}: Missing \"as <filename>\" phrase on next line",
-            f"Error: Line {next(7)}: Repeated header section",
+            f"Error: Line {next(6)}: Missing \"as <filename>\" phrase on next line",
+            f"Error: Line {next(8)}: Repeated header section",
             f"Error: Unterminated header section at end of file",
             f"Error: Missing or incomplete header or content sections",
         ]
@@ -169,8 +169,8 @@ class TestErrors(unittest.TestCase):
             f"错误：第{next(4)}行：开发者和应用程序名称不能以'.'开头",
             f"错误：第{next(2)}行：子路径名称不能包含'?'",
             f"错误：第{next(2)}行：定义路径名称不能包含'*'",
-            f"错误：第{next(7)}行：在下一行缺少\"as <文件名>\"语句",
-            f"错误：第{next(7)}行：重复的header段落",
+            f"错误：第{next(6)}行：在下一行缺少\"as <文件名>\"语句",
+            f"错误：第{next(8)}行：重复的header段落",
             f"错误：在文件结尾未结束header段落",
             f"错误：文件缺少或包含不完整的header或内容段落",
         ]

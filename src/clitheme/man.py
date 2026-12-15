@@ -40,8 +40,8 @@ def main(args: List[str]) -> int:
     if man_executable==None:
         _labeled_print(fd.reof("man-not-installed", "Error: \"man\" is not installed on this system"))
         return 1
-    env=os.environ
-    prev_manpath=env.get('MANPATH')
+    # Use a copy so the environment of the current process is not modified
+    env=os.environ.copy()
     # check if theme is set
     theme_set=True
     if not os.path.exists(f"{_globalvar.clitheme_root_data_path}/{_globalvar.generator_manpage_pathname}"):
@@ -67,7 +67,7 @@ def main(args: List[str]) -> int:
     # Return code is negative when exited due to signal
     if returncode>0 and theme_set:
         _labeled_print(fd.reof("prev-command-fail", "Executing \"man\" with custom path failed, trying execution with normal settings"))
-        env["MANPATH"]=prev_manpath if prev_manpath!=None else ''
+        # Use the original environment (and original MANPATH, if any)
         returncode=run_process(os.environ)
     # If return code is a signal, handle the exit code properly
     return 128+abs(returncode) if returncode<0 else returncode

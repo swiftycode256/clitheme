@@ -33,7 +33,11 @@ def match_content(content: bytes, command: Optional[str]=None, is_stderr: bool=F
     # -> Check if affected *lines* in the condition map are marked
     if type(content_str)==bytes:
         line_match=_globalvar.line_match_bytes
-    else: line_match=_globalvar.line_match
+        # Indexing bytes returns int
+        newline_chars=set(s[0] for s in _globalvar.newlines if len(s)==1)
+    else:
+        line_match=_globalvar.line_match
+        newline_chars=set(s.decode('utf-8') for s in _globalvar.newlines if len(s)==1)
     encountered_files=set()
     last_file_id=''
     # > \x00: not matched; \x01: matched; \x02: end match here
@@ -107,20 +111,18 @@ def match_content(content: bytes, command: Optional[str]=None, is_stderr: bool=F
                 # Determine start range: seek backward before newline is reached
                 assert len(content_str)==len(condition_map)
                 line_start=match.start()
-                for pos in range(match.start()-1, 0-1, -1):
-                    ch=content_str[pos]
-                    if ch not in (0,1) and content_str[pos:pos+2] not in (b'\r\n','\r\n'): # Newline character
-                        break
-                    else: line_start=pos
+                while line_start>0 and content_str[line_start-1] not in newline_chars:
+                    line_start-=1
                 # Determine end range: seek forward after newline is reached
                 line_end=match.end()
-                for pos in range(match.end(), len(content_str)+1):
-                    ch=content_str[pos-1]
-                    line_end=pos
-                    if ch not in (0,1): # Newline character
-                        if content_str[pos-1:pos-1+2] in (b'\r\n', '\r\n'):
-                            line_end=pos+1
-                        break
+                # Don't seek forward if the match already ends with a newline character
+                if not (match.end()>match.start() and content_str[match.end()-1] in newline_chars):
+                    while line_end<len(content_str) and content_str[line_end] not in newline_chars:
+                        line_end+=1
+                    if line_end<len(content_str): line_end+=1 # Include the newline character
+                # Include '\n' of '\r\n'
+                if line_end>0 and content_str[line_end-1:line_end+1] in (b'\r\n', '\r\n'):
+                    line_end+=1
                 if re.compile(b'\x02').search(condition_map, line_start, line_end)!=None:
                     continue # Skip if marked sections found
                 else: matched=True
